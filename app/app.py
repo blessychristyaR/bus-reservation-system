@@ -1,131 +1,234 @@
+import math
 import os
+import re
+import secrets
 import sqlite3
-from flask import Flask, request, redirect, render_template_string, url_for
+from datetime import date, datetime, timedelta, timezone
+
+from flask import Flask, abort, redirect, render_template_string, request, url_for
 
 app = Flask(__name__)
 DB = os.environ.get("DB_PATH", "bus.db")
+IST = timezone(timedelta(hours=5, minutes=30))
+SEATS = 32
 
-BUSES = {
-    1: ("Trichy to Chennai", "06:00", 450),
-    2: ("Trichy to Bengaluru", "21:30", 650),
-    3: ("Trichy to Madurai", "09:15", 180),
-    4: ("Chennai to Trichy", "22:00", 450),
-    5: ("Bengaluru to Trichy", "20:00", 650),
-    6: ("Madurai to Trichy", "17:30", 180),
+CITIES = {
+    "Bengaluru": (12.97, 77.59), "Chennai": (13.08, 80.27),
+    "Coimbatore": (11.02, 76.96), "Madurai": (9.93, 78.12),
+    "Salem": (11.66, 78.15), "Tirunelveli": (8.71, 77.76),
+    "Trichy": (10.79, 78.70),
 }
-SEATS = 20
+# id: (operator, type, departure, fare per km)
+BUSES = {
+    1: ("Kaveri Travels", "AC Seater", "06:00", 2.0),
+    2: ("Vaigai Express", "Non-AC Seater", "13:30", 1.3),
+    3: ("Nilgiri Lines", "AC Seater", "21:45", 2.3),
+}
 
 
 def db():
     conn = sqlite3.connect(DB)
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS bookings ("
-        "id INTEGER PRIMARY KEY AUTOINCREMENT, bus INTEGER, seat INTEGER, "
-        "name TEXT, UNIQUE(bus, seat))"
-    )
+    conn.executescript(
+        "CREATE TABLE IF NOT EXISTS tickets (pnr TEXT PRIMARY KEY, src TEXT, dst TEXT,"
+        " day TEXT, bus INTEGER, name TEXT, phone TEXT, total INTEGER);"
+        "CREATE TABLE IF NOT EXISTS seats (trip TEXT, seat INTEGER, pnr TEXT,"
+        " UNIQUE(trip, seat));")
     return conn
 
 
-PAGE = """<!doctype html>
-<meta name="viewport" content="width=device-width, initial-scale=1">
+def trip_info(src, dst, day, bus):
+    """Return the trip details, or stop with an error if the request is invalid."""
+    if src not in CITIES or dst not in CITIES or src == dst or bus not in BUSES:
+        abort(400, "Choose two different cities and a bus.")
+    now = datetime.now(IST)
+    try:
+        start = datetime.fromisoformat(f"{day}T{BUSES[bus][2]}").replace(tzinfo=IST)
+    except ValueError:
+        abort(400, "Choose a valid date.")
+    if start.date() > now.date() + timedelta(days=60):
+        abort(400, "Booking opens 60 days before travel.")
+    (a, b), (c, d) = CITIES[src], CITIES[dst]
+    km = math.hypot(a - c, b - d) * 111 * 1.25  # rough road distance
+    mins = int(km / 50 * 60)
+    end = start + timedelta(minutes=mins)
+    operator, kind, dep, rate = BUSES[bus]
+    return dict(src=src, dst=dst, day=day, bus=bus, operator=operator, kind=kind,
+                dep=dep, arr=end.strftime("%H:%M"), next_day=end.date() > start.date(),
+                duration=f"{mins // 60}h {mins % 60}m", fare=int(km * rate // 10 * 10),
+                gone=start <= now, key=f"{day}|{src}|{dst}|{bus}")
+
+
+def taken(conn, key):
+    return {r[0] for r in conn.execute("SELECT seat FROM seats WHERE trip = ?", (key,))}
+
+
+TOP = """<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bus Reservation System</title>
 <style>
-body{font-family:system-ui,sans-serif;max-width:640px;margin:auto;padding:16px;background:#fff;color:#14213d}
-h1{background:#ffca28;padding:16px;border-radius:12px 12px 4px 4px}
-section{border-bottom:2px dashed #aaa;padding:12px 0}
-input,select,button{padding:8px;margin:4px 4px 4px 0;font:inherit}
-button{background:#14213d;color:#fff;border:0;border-radius:4px}
-.road{position:relative;height:74px;overflow:hidden;border-bottom:6px solid #444}
+body{font-family:system-ui,sans-serif;margin:0;background:#eef1f6;color:#14213d}
+header{background:#14213d;color:#fff;padding:12px 16px;display:flex;justify-content:space-between}
+header a{color:#fff;text-decoration:none;font-weight:700}
+.road{position:relative;height:72px;overflow:hidden;background:#bfe3ff;border-bottom:10px solid #444}
 .bus{position:absolute;bottom:8px;left:-130px;width:120px;height:46px;background:#d62828;border-radius:10px 18px 6px 6px;animation:drive 7s linear infinite}
-.bus i{position:absolute;top:8px;left:10px;width:98px;height:16px;background:repeating-linear-gradient(90deg,#cdeaff 0 18px,#d62828 18px 26px)}
-.bus b{position:absolute;bottom:-8px;width:18px;height:18px;border-radius:50%;background:#222;border:3px solid #bbb;box-sizing:border-box;left:16px}
+.bus i{position:absolute;top:8px;left:10px;width:98px;height:16px;background:repeating-linear-gradient(90deg,#fff 0 18px,#d62828 18px 26px)}
+.bus b{position:absolute;bottom:-9px;left:16px;width:18px;height:18px;border-radius:50%;background:#222;border:3px solid #bbb;box-sizing:border-box}
 .bus b+b{left:86px}
 @keyframes drive{to{left:100%}}
 @media (prefers-reduced-motion:reduce){.bus{animation:none;left:10px}}
+main{max-width:720px;margin:auto;padding:16px}
+.card{background:#fff;border-radius:10px;padding:16px;margin-bottom:12px}
+label{display:inline-block;margin:0 10px 10px 0}
+input,select,button,.btn{font:inherit;padding:10px;border:1px solid #aab;border-radius:6px}
+label input,label select{display:block}
+button,.btn{background:#d62828;color:#fff;border:0;font-weight:700;text-decoration:none;cursor:pointer}
+.row{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+.map{display:grid;grid-template-columns:repeat(2,52px) 28px repeat(2,52px);gap:8px;justify-content:center;margin:12px 0}
+.map label{margin:0}.map input{position:absolute;opacity:0}
+.map span{display:block;text-align:center;padding:10px 0;border:2px solid #2a9d4b;border-radius:8px;cursor:pointer}
+.map input:checked+span{background:#2a9d4b;color:#fff}
+.map input:disabled+span{background:#ccc;border-color:#ccc;cursor:not-allowed}
+.map input:focus-visible+span{outline:3px solid #14213d}
 </style>
+<header><a href="/">Bus Reservation System</a><a href="/manage">My ticket</a></header>
 <div class="road" aria-hidden="true"><div class="bus"><i></i><b></b><b></b></div></div>
-<h1>Bus Reservation System</h1>
-{% if msg %}<p><b>{{ msg }}</b></p>{% endif %}
-<form method="get" action="/">
-  <label>From <select name="from" required><option value="">Choose</option>
-  {% for c in cities %}<option {% if c == start %}selected{% endif %}>{{ c }}</option>{% endfor %}</select></label>
-  <label>To <select name="to" required><option value="">Choose</option>
-  {% for c in cities %}<option {% if c == end %}selected{% endif %}>{{ c }}</option>{% endfor %}</select></label>
-  <button>Search buses</button>
-</form>
-{% if start and end and not matches %}<p>No buses from {{ start }} to {{ end }}. Try a route to or from Trichy.</p>{% endif %}
-{% for id, bus in matches.items() %}
-<section>
-  <h3>{{ bus[0] }}</h3>
-  <p>Departs {{ bus[1] }}, fare ₹{{ bus[2] }}</p>
-  {% if free[id] %}
-  <form method="post" action="/book">
-    <input type="hidden" name="bus" value="{{ id }}">
-    <input type="hidden" name="from" value="{{ start }}">
-    <input type="hidden" name="to" value="{{ end }}">
-    <input name="name" placeholder="Passenger name" required maxlength="50">
-    <select name="seat">{% for s in free[id] %}<option>{{ s }}</option>{% endfor %}</select>
-    <button>Book seat</button>
-  </form>
-  {% else %}<p>All seats are booked.</p>{% endif %}
-</section>
-{% endfor %}
-<h2>Bookings</h2>
-{% for b in bookings %}
-<form method="post" action="/cancel/{{ b[0] }}">
-  {{ b[3] }}, {{ buses[b[1]][0] }}, seat {{ b[2] }} <button>Cancel booking</button>
-</form>
-{% else %}<p>No bookings yet. Pick a bus above.</p>{% endfor %}
+<main>
 """
+
+HOME = """<div class="card"><h2>Where are you going?</h2>
+<form action="/search">
+<label>From <select name="from" required><option value="">Choose city</option>
+{% for c in cities %}<option>{{ c }}</option>{% endfor %}</select></label>
+<label>To <select name="to" required><option value="">Choose city</option>
+{% for c in cities %}<option>{{ c }}</option>{% endfor %}</select></label>
+<label>Travel date <input type="date" name="date" value="{{ today }}" min="{{ today }}" max="{{ last }}" required></label>
+<button>Search buses</button></form></div>"""
+
+RESULTS = """<h2>{{ src }} to {{ dst }}, {{ day }}</h2>
+{% for t, left in trips %}<div class="card row">
+<div><b>{{ t.operator }}</b><br>{{ t.kind }}</div>
+<div>{{ t.dep }} to {{ t.arr }}{% if t.next_day %} (next day){% endif %}<br>{{ t.duration }}</div>
+<div><b>₹{{ t.fare }}</b><br>{{ left }} seats left</div>
+{% if left %}<a class="btn" href="{{ url_for('seats', bus=t.bus, date=day, **{'from': src, 'to': dst}) }}">Select seats</a>
+{% else %}<b>Sold out</b>{% endif %}
+</div>{% else %}<p>No more buses on this date. <a href="/">Pick another date</a>.</p>{% endfor %}"""
+
+SEATMAP = """<div class="card"><h2>{{ t.operator }}</h2>
+<p>{{ t.src }} to {{ t.dst }}, {{ t.day }} at {{ t.dep }}. ₹{{ t.fare }} per seat.</p>
+<form method="post" action="/book">
+<input type="hidden" name="from" value="{{ t.src }}"><input type="hidden" name="to" value="{{ t.dst }}">
+<input type="hidden" name="date" value="{{ t.day }}"><input type="hidden" name="bus" value="{{ t.bus }}">
+<p>Pick up to 6 seats. Grey seats are booked.</p>
+<div class="map">{% for s in range(1, total_seats + 1) %}
+<label><input type="checkbox" name="seat" value="{{ s }}" {% if s in booked %}disabled{% endif %}><span>{{ s }}</span></label>
+{% if s % 4 == 2 %}<div></div>{% endif %}{% endfor %}</div>
+<p><b id="sum" aria-live="polite">No seats selected</b></p>
+<label>Passenger name <input name="name" required maxlength="50"></label>
+<label>Mobile number <input name="phone" required pattern="[0-9]{10}" inputmode="numeric" title="10 digits"></label>
+<p>Pay at boarding.</p><button>Confirm booking</button></form></div>
+<script>
+const boxes=[...document.querySelectorAll('[name=seat]')];
+boxes.forEach(b=>b.onchange=()=>{
+ let n=boxes.filter(x=>x.checked);
+ if(n.length>6){b.checked=false;n=n.filter(x=>x!==b)}
+ document.getElementById('sum').textContent=n.length?'Seats '+n.map(x=>x.value).join(', ')+', total ₹'+n.length*{{ t.fare }}:'No seats selected';
+});
+</script>"""
+
+TICKET = """<div class="card"><h2>Booking confirmed</h2>
+<p>Ticket number (keep it safe): <b>{{ tk[0] }}</b></p>
+<p><b>{{ t.src }} to {{ t.dst }}</b><br>{{ t.day }}, departs {{ t.dep }}<br>{{ t.operator }}, {{ t.kind }}</p>
+<p>Passenger: {{ tk[5] }}<br>Seats: {{ nums }}<br>Total: ₹{{ tk[7] }}</p>
+<form method="post" action="/cancel/{{ tk[0] }}"><button>Cancel ticket</button></form></div>"""
+
+MANAGE = """<div class="card"><h2>Find my ticket</h2>
+{% if msg %}<p><b>{{ msg }}</b></p>{% endif %}
+<form action="/manage"><label>Ticket number <input name="pnr" required></label>
+<button>Show ticket</button></form></div>"""
+
+
+def page(body, **values):
+    return render_template_string(TOP + body + "</main>", **values)
 
 
 @app.get("/")
 def home():
+    today = datetime.now(IST).date()
+    return page(HOME, cities=CITIES, today=today, last=today + timedelta(days=60))
+
+
+@app.get("/search")
+def search():
+    a = request.args
+    src, dst, day = a.get("from"), a.get("to"), a.get("date", "")
     conn = db()
-    rows = conn.execute("SELECT id, bus, seat, name FROM bookings").fetchall()
+    trips = [trip_info(src, dst, day, i) for i in BUSES]
+    trips = [(t, SEATS - len(taken(conn, t["key"]))) for t in trips if not t["gone"]]
     conn.close()
-    free = {
-        i: [s for s in range(1, SEATS + 1)
-            if not any(r[1] == i and r[2] == s for r in rows)]
-        for i in BUSES
-    }
-    start = request.args.get("from", "")
-    end = request.args.get("to", "")
-    cities = sorted({c for b in BUSES.values() for c in b[0].split(" to ")})
-    matches = {i: b for i, b in BUSES.items() if b[0] == f"{start} to {end}"}
-    return render_template_string(
-        PAGE, buses=BUSES, matches=matches, free=free, bookings=rows,
-        cities=cities, start=start, end=end, msg=request.args.get("msg"))
+    return page(RESULTS, trips=trips, src=src, dst=dst, day=day)
+
+
+@app.get("/seats")
+def seats():
+    a = request.args
+    t = trip_info(a.get("from"), a.get("to"), a.get("date", ""), a.get("bus", type=int))
+    if t["gone"]:
+        abort(400, "This bus has already left.")
+    conn = db()
+    booked = taken(conn, t["key"])
+    conn.close()
+    return page(SEATMAP, t=t, booked=booked, total_seats=SEATS)
 
 
 @app.post("/book")
 def book():
-    bus = request.form.get("bus", type=int)
-    seat = request.form.get("seat", type=int)
-    name = request.form.get("name", "").strip()
-    if bus not in BUSES or seat not in range(1, SEATS + 1) or not name:
-        return "Invalid booking", 400
+    f = request.form
+    t = trip_info(f.get("from"), f.get("to"), f.get("date", ""), f.get("bus", type=int))
+    chosen = set(f.getlist("seat", type=int))
+    name, phone = f.get("name", "").strip(), f.get("phone", "")
+    if (t["gone"] or not 1 <= len(chosen) <= 6 or not chosen <= set(range(1, SEATS + 1))
+            or not name or not re.fullmatch(r"[0-9]{10}", phone)):
+        abort(400, "Select 1 to 6 seats and enter your name and 10-digit number.")
+    pnr = secrets.token_hex(5).upper()
     conn = db()
     try:
-        with conn:
-            conn.execute("INSERT INTO bookings (bus, seat, name) VALUES (?, ?, ?)",
-                         (bus, seat, name))
+        with conn:  # all seats are saved together, or none
+            conn.executemany("INSERT INTO seats VALUES (?, ?, ?)",
+                             [(t["key"], s, pnr) for s in chosen])
+            conn.execute("INSERT INTO tickets VALUES (?,?,?,?,?,?,?,?)",
+                         (pnr, t["src"], t["dst"], t["day"], t["bus"], name, phone,
+                          t["fare"] * len(chosen)))
     except sqlite3.IntegrityError:
-        return "Seat already booked", 409
+        abort(409, "One of those seats was just booked. Go back and pick another.")
     finally:
         conn.close()
-    return redirect(url_for("home", msg="Seat booked",
-                            **{"from": request.form.get("from", ""),
-                               "to": request.form.get("to", "")}))
+    return redirect(url_for("manage", pnr=pnr))
 
 
-@app.post("/cancel/<int:booking_id>")
-def cancel(booking_id):
+@app.get("/manage")
+def manage():
+    pnr = request.args.get("pnr", "").strip().upper()
+    if not pnr:
+        return page(MANAGE, msg=request.args.get("msg"))
+    conn = db()
+    tk = conn.execute("SELECT * FROM tickets WHERE pnr = ?", (pnr,)).fetchone()
+    nums = [str(r[0]) for r in conn.execute(
+        "SELECT seat FROM seats WHERE pnr = ? ORDER BY seat", (pnr,))]
+    conn.close()
+    if not tk:
+        return page(MANAGE, msg="No ticket with that number. Check it and try again.")
+    t = trip_info(tk[1], tk[2], tk[3], tk[4])
+    return page(TICKET, tk=tk, t=t, nums=", ".join(nums))
+
+
+@app.post("/cancel/<pnr>")
+def cancel(pnr):
     conn = db()
     with conn:
-        conn.execute("DELETE FROM bookings WHERE id = ?", (booking_id,))
+        conn.execute("DELETE FROM seats WHERE pnr = ?", (pnr,))
+        conn.execute("DELETE FROM tickets WHERE pnr = ?", (pnr,))
     conn.close()
-    return redirect("/?msg=Booking+cancelled")
+    return redirect(url_for("manage", msg="Ticket cancelled"))
 
 
 @app.get("/health")
