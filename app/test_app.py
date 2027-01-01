@@ -1,22 +1,34 @@
 import os
 import tempfile
+from datetime import date, timedelta
 
 os.environ["DB_PATH"] = os.path.join(tempfile.mkdtemp(), "test.db")
 from app import app  # noqa: E402
 
+DAY = str(date.today() + timedelta(days=2))
+TRIP = {"from": "Chennai", "to": "Madurai", "date": DAY, "bus": 1}
 
-def test_health():
-    assert app.test_client().get("/health").status_code == 200
 
-
-def test_same_seat_cannot_be_booked_twice():
+def test_pages_load():
     client = app.test_client()
-    data = {"bus": 1, "seat": 5, "name": "Asha"}
-    assert client.post("/book", data=data).status_code == 302
+    for url in ("/", "/health", "/manage"):
+        assert client.get(url).status_code == 200
+    assert client.get("/search", query_string=TRIP).status_code == 200
+    assert client.get("/seats", query_string=TRIP).status_code == 200
+
+
+def test_book_block_and_cancel():
+    client = app.test_client()
+    data = {**TRIP, "seat": ["5", "6"], "name": "Asha", "phone": "9876543210"}
+    booked = client.post("/book", data=data)
+    assert booked.status_code == 302
+    assert "Seats: 5, 6" in client.get(booked.location).get_data(as_text=True)
     assert client.post("/book", data=data).status_code == 409
+    pnr = booked.location.split("pnr=")[1]
+    client.post(f"/cancel/{pnr}")
+    assert client.post("/book", data=data).status_code == 302
 
 
-def test_search_shows_only_the_chosen_route():
-    page = app.test_client().get("/?from=Trichy&to=Madurai").get_data(as_text=True)
-    assert "<h3>Trichy to Madurai</h3>" in page
-    assert "<h3>Trichy to Chennai</h3>" not in page
+def test_same_city_is_rejected():
+    query = {**TRIP, "to": "Chennai"}
+    assert app.test_client().get("/search", query_string=query).status_code == 400
