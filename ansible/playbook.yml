@@ -1,0 +1,77 @@
+- name: Set up Docker, Jenkins and Kubernetes (k3s)
+  hosts: bus
+  become: true
+  tasks:
+    - name: Install base packages
+      apt:
+        name: [docker.io, fontconfig, openjdk-21-jre-headless, git, curl]
+        update_cache: true
+
+    - name: Create keyring folder
+      file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: Add Jenkins key
+      get_url:
+        url: https://pkg.jenkins.io/debian-stable/jenkins.io-2026.key
+        dest: /etc/apt/keyrings/jenkins-keyring.asc
+        mode: "0644"
+
+    - name: Add Jenkins repository
+      apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/jenkins-keyring.asc] https://pkg.jenkins.io/debian-stable binary/"
+        filename: jenkins
+
+    - name: Install Jenkins
+      apt:
+        name: jenkins
+        update_cache: true
+
+    - name: Let Jenkins use Docker
+      user:
+        name: jenkins
+        groups: docker
+        append: true
+
+    - name: Install k3s
+      shell: curl -sfL https://get.k3s.io | sh -
+      args:
+        creates: /usr/local/bin/k3s
+
+    - name: Wait for the Kubernetes config
+      wait_for:
+        path: /etc/rancher/k3s/k3s.yaml
+
+    - name: Create .kube folder for Jenkins
+      file:
+        path: /var/lib/jenkins/.kube
+        state: directory
+        owner: jenkins
+        group: jenkins
+        mode: "0700"
+
+    - name: Give Jenkins the Kubernetes config
+      copy:
+        src: /etc/rancher/k3s/k3s.yaml
+        dest: /var/lib/jenkins/.kube/config
+        remote_src: true
+        owner: jenkins
+        group: jenkins
+        mode: "0600"
+
+    - name: Restart Jenkins so the Docker group applies
+      service:
+        name: jenkins
+        state: restarted
+        enabled: true
+
+    - name: Read first Jenkins password
+      command: cat /var/lib/jenkins/secrets/initialAdminPassword
+      register: pw
+      changed_when: false
+      failed_when: false
+
+    - debug:
+        msg: "Jenkins password: {{ pw.stdout }}"

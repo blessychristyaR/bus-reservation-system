@@ -1,0 +1,48 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: bus-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bus-app
+spec:
+  replicas: 1          # SQLite is a single file, so run one copy
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: bus-app
+  template:
+    metadata:
+      labels:
+        app: bus-app
+    spec:
+      securityContext:
+        fsGroup: 10001
+      containers:
+        - name: bus-app
+          image: IMAGE_PLACEHOLDER
+          ports:
+            - containerPort: 5000
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          readinessProbe:
+            httpGet: { path: /health, port: 5000 }
+          livenessProbe:
+            httpGet: { path: /health, port: 5000 }
+            initialDelaySeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 300m, memory: 256Mi }
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: bus-data

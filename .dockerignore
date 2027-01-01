@@ -1,0 +1,6 @@
+__pycache__
+*.db
+.git
+terraform
+ansible
+k8s
