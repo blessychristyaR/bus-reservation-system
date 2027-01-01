@@ -4,7 +4,7 @@ pipeline {
     triggers { pollSCM('H/2 * * * *') }
 
     environment {
-        IMAGE      = "YOUR_DOCKERHUB_USERNAME/bus-reservation"
+        IMAGE      = "blessychristya/bus-reservation"
         TAG        = "${env.BUILD_NUMBER}"
         KUBECONFIG = "/var/lib/jenkins/.kube/config"
     }
