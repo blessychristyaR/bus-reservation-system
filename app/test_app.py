@@ -25,7 +25,10 @@ def test_book_block_and_cancel():
     assert "Seats: 5, 6" in client.get(booked.location).get_data(as_text=True)
     assert client.post("/book", data=data).status_code == 409
     pnr = booked.location.split("pnr=")[1]
-    client.post(f"/cancel/{pnr}")
+    assert client.get(f"/cancel/{pnr}").status_code == 200
+    done = client.post(f"/cancel/{pnr}", data={"reason": "Change of plans"})
+    assert "visit again" in done.get_data(as_text=True)
+    assert client.get(f"/cancel/{pnr}").status_code == 404
     assert client.post("/book", data=data).status_code == 302
 
 
