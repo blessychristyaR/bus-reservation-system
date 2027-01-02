@@ -32,7 +32,8 @@ def db():
         "CREATE TABLE IF NOT EXISTS tickets (pnr TEXT PRIMARY KEY, src TEXT, dst TEXT,"
         " day TEXT, bus INTEGER, name TEXT, phone TEXT, total INTEGER);"
         "CREATE TABLE IF NOT EXISTS seats (trip TEXT, seat INTEGER, pnr TEXT,"
-        " UNIQUE(trip, seat));")
+        " UNIQUE(trip, seat));"
+        "CREATE TABLE IF NOT EXISTS cancellations (pnr TEXT, reason TEXT);")
     return conn
 
 
@@ -139,7 +140,20 @@ TICKET = """<div class="card"><h2>Booking confirmed</h2>
 <p>Ticket number (keep it safe): <b>{{ tk[0] }}</b></p>
 <p><b>{{ t.src }} to {{ t.dst }}</b><br>{{ t.day }}, departs {{ t.dep }}<br>{{ t.operator }}, {{ t.kind }}</p>
 <p>Passenger: {{ tk[5] }}<br>Seats: {{ nums }}<br>Total: ₹{{ tk[7] }}</p>
-<form method="post" action="/cancel/{{ tk[0] }}"><button>Cancel ticket</button></form></div>"""
+<a class="btn" href="{{ url_for('cancel_form', pnr=tk[0]) }}">Cancel ticket</a> <a href="/">Back to home</a></div>"""
+
+REASONS = ["Change of plans", "Booked the wrong date or bus", "Found another option",
+           "Health or family reason", "Other"]
+
+CANCEL = """<div class="card"><h2>Cancel ticket {{ pnr }}?</h2>
+<form method="post"><label>Reason for cancellation <select name="reason" required>
+<option value="">Choose a reason</option>{% for r in reasons %}<option>{{ r }}</option>{% endfor %}</select></label>
+<p><button>Yes, cancel my ticket</button> <a href="{{ url_for('manage', pnr=pnr) }}">Keep my ticket</a></p></form></div>"""
+
+CANCELLED = """<div class="card"><h2>Your ticket has been cancelled</h2>
+<p>Ticket {{ pnr }} is cancelled and your seats are released.</p>
+<p>Thank you for choosing us. We hope you visit again!</p>
+<a class="btn" href="/">Back to home</a></div>"""
 
 MANAGE = """<div class="card"><h2>Find my ticket</h2>
 {% if msg %}<p><b>{{ msg }}</b></p>{% endif %}
@@ -221,14 +235,24 @@ def manage():
     return page(TICKET, tk=tk, t=t, nums=", ".join(nums))
 
 
-@app.post("/cancel/<pnr>")
-def cancel(pnr):
+@app.route("/cancel/<pnr>", methods=["GET", "POST"])
+def cancel_form(pnr):
     conn = db()
-    with conn:
-        conn.execute("DELETE FROM seats WHERE pnr = ?", (pnr,))
-        conn.execute("DELETE FROM tickets WHERE pnr = ?", (pnr,))
-    conn.close()
-    return redirect(url_for("manage", msg="Ticket cancelled"))
+    try:
+        if not conn.execute("SELECT 1 FROM tickets WHERE pnr = ?", (pnr,)).fetchone():
+            abort(404, "No active ticket with that number.")
+        if request.method == "GET":
+            return page(CANCEL, pnr=pnr, reasons=REASONS)
+        reason = request.form.get("reason")
+        if reason not in REASONS:
+            abort(400, "Choose a reason for cancellation.")
+        with conn:
+            conn.execute("DELETE FROM seats WHERE pnr = ?", (pnr,))
+            conn.execute("DELETE FROM tickets WHERE pnr = ?", (pnr,))
+            conn.execute("INSERT INTO cancellations VALUES (?, ?)", (pnr, reason))
+        return page(CANCELLED, pnr=pnr)
+    finally:
+        conn.close()
 
 
 @app.get("/health")
