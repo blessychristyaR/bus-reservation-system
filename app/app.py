@@ -76,7 +76,21 @@ header a{color:#fff;text-decoration:none;font-weight:700}
 .bus b{position:absolute;bottom:-9px;left:16px;width:18px;height:18px;border-radius:50%;background:#222;border:3px solid #bbb;box-sizing:border-box}
 .bus b+b{left:86px}
 @keyframes drive{to{left:100%}}
-@media (prefers-reduced-motion:reduce){.bus{animation:none;left:10px}}
+.bus b{background:conic-gradient(#222 25%,#888 0 50%,#222 0 75%,#888 0);animation:spin .6s linear infinite}
+.lines{position:absolute;bottom:0;left:0;right:-80px;height:3px;background:repeating-linear-gradient(90deg,#fff 0 40px,transparent 40px 80px);animation:lines .6s linear infinite}
+.cloud,.tree{position:absolute;left:100%;animation:pass 18s linear infinite}
+.cloud{top:10px;width:60px;height:18px;border-radius:20px;background:#fff}
+.tree{bottom:0;width:0;height:0;border:14px solid transparent;border-top:0;border-bottom:38px solid #2a7d46;animation-duration:9s}
+.late{animation-delay:-5s}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes lines{to{transform:translateX(-80px)}}
+@keyframes pass{from{left:100%}to{left:-80px}}
+.print{animation:print 1.4s ease-out}
+@keyframes print{from{clip-path:inset(0 0 100% 0);transform:translateY(-30px)}to{clip-path:inset(0);transform:none}}
+.tick{display:block;width:72px;margin:auto;fill:none;stroke:#2a9d4b;stroke-width:5}
+.tick *{stroke-dasharray:160;stroke-dashoffset:160;animation:draw .8s 1.2s forwards}
+@keyframes draw{to{stroke-dashoffset:0}}
+@media (prefers-reduced-motion:reduce){.bus,.bus b,.lines,.print,.tick *{animation:none}.bus{left:10px}.tick *{stroke-dashoffset:0}.cloud,.tree{display:none}}
 main{max-width:720px;margin:auto;padding:16px}
 .card{background:#fff;border-radius:10px;padding:16px;margin-bottom:12px}
 label{display:inline-block;margin:0 10px 10px 0}
@@ -92,7 +106,7 @@ button,.btn{background:#d62828;color:#fff;border:0;font-weight:700;text-decorati
 .map input:focus-visible+span{outline:3px solid #14213d}
 </style>
 <header><a href="/">Bus Reservation System</a><a href="/manage">My ticket</a></header>
-<div class="road" aria-hidden="true"><div class="bus"><i></i><b></b><b></b></div></div>
+<div class="road" aria-hidden="true"><span class="cloud"></span><span class="cloud late"></span><span class="tree"></span><span class="tree late"></span><span class="lines"></span><div class="bus"><i></i><b></b><b></b></div></div>
 <main>
 """
 
@@ -136,7 +150,9 @@ boxes.forEach(b=>b.onchange=()=>{
 });
 </script>"""
 
-TICKET = """<div class="card"><h2>Booking confirmed</h2>
+TICKET = """<div class="card print">
+{% if fresh %}<svg class="tick" viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="23"/><path d="M15 27l8 8 15-17"/></svg>{% endif %}
+<h2>{{ "Booking confirmed" if fresh else "Your ticket" }}</h2>
 <p>Ticket number (keep it safe): <b>{{ tk[0] }}</b></p>
 <p><b>{{ t.src }} to {{ t.dst }}</b><br>{{ t.day }}, departs {{ t.dep }}<br>{{ t.operator }}, {{ t.kind }}</p>
 <p>Passenger: {{ tk[5] }}<br>Seats: {{ nums }}<br>Total: ₹{{ tk[7] }}</p>
@@ -216,7 +232,7 @@ def book():
         abort(409, "One of those seats was just booked. Go back and pick another.")
     finally:
         conn.close()
-    return redirect(url_for("manage", pnr=pnr))
+    return redirect(url_for("manage", pnr=pnr, new=1))
 
 
 @app.get("/manage")
@@ -232,7 +248,7 @@ def manage():
     if not tk:
         return page(MANAGE, msg="No ticket with that number. Check it and try again.")
     t = trip_info(tk[1], tk[2], tk[3], tk[4])
-    return page(TICKET, tk=tk, t=t, nums=", ".join(nums))
+    return page(TICKET, fresh=request.args.get("new"), tk=tk, t=t, nums=", ".join(nums))
 
 
 @app.route("/cancel/<pnr>", methods=["GET", "POST"])
