@@ -33,7 +33,9 @@ def db():
         " day TEXT, bus INTEGER, name TEXT, phone TEXT, total INTEGER);"
         "CREATE TABLE IF NOT EXISTS seats (trip TEXT, seat INTEGER, pnr TEXT,"
         " UNIQUE(trip, seat));"
-        "CREATE TABLE IF NOT EXISTS cancellations (pnr TEXT, reason TEXT);")
+        "CREATE TABLE IF NOT EXISTS cancellations (pnr TEXT, reason TEXT);"
+        "CREATE TABLE IF NOT EXISTS passengers (pnr TEXT, seat INTEGER, name TEXT,"
+        " age INTEGER, gender TEXT);")
     return conn
 
 
@@ -104,6 +106,9 @@ button,.btn{background:#d62828;color:#fff;border:0;font-weight:700;text-decorati
 .map input:checked+span{background:#2a9d4b;color:#fff}
 .map input:disabled+span{background:#ccc;border-color:#ccc;cursor:not-allowed}
 .map input:focus-visible+span{outline:3px solid #14213d}
+fieldset{border:1px solid #aab;border-radius:8px;margin:0 0 10px}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ccd;padding:6px;text-align:left}
+@media print{header,.road,.btn,button,a{display:none}*{animation:none!important}.tick *{stroke-dashoffset:0}body{background:#fff}}
 </style>
 <header><a href="/">Bus Reservation System</a><a href="/manage">My ticket</a></header>
 <div class="road" aria-hidden="true"><span class="cloud"></span><span class="cloud late"></span><span class="tree"></span><span class="tree late"></span><span class="lines"></span><div class="bus"><i></i><b></b><b></b></div></div>
@@ -120,13 +125,18 @@ HOME = """<div class="card"><h2>Where are you going?</h2>
 <button>Search buses</button></form></div>"""
 
 RESULTS = """<h2>{{ src }} to {{ dst }}, {{ day }}</h2>
+<form action="/search" class="card">
+<input type="hidden" name="from" value="{{ src }}"><input type="hidden" name="to" value="{{ dst }}"><input type="hidden" name="date" value="{{ day }}">
+<label>Bus type <select name="type">{% for v, text in [("", "All"), ("AC", "AC"), ("Non-AC", "Non-AC")] %}<option value="{{ v }}" {% if v == kind %}selected{% endif %}>{{ text }}</option>{% endfor %}</select></label>
+<label>Sort by <select name="sort"><option value="dep">Departure time</option><option value="fare" {% if sort == "fare" %}selected{% endif %}>Lowest fare</option></select></label>
+<button>Apply</button></form>
 {% for t, left in trips %}<div class="card row">
 <div><b>{{ t.operator }}</b><br>{{ t.kind }}</div>
 <div>{{ t.dep }} to {{ t.arr }}{% if t.next_day %} (next day){% endif %}<br>{{ t.duration }}</div>
 <div><b>₹{{ t.fare }}</b><br>{{ left }} seats left</div>
 {% if left %}<a class="btn" href="{{ url_for('seats', bus=t.bus, date=day, **{'from': src, 'to': dst}) }}">Select seats</a>
 {% else %}<b>Sold out</b>{% endif %}
-</div>{% else %}<p>No more buses on this date. <a href="/">Pick another date</a>.</p>{% endfor %}"""
+</div>{% else %}<p>No matching buses on this date. <a href="/">Pick another date</a>.</p>{% endfor %}"""
 
 SEATMAP = """<div class="card"><h2>{{ t.operator }}</h2>
 <p>{{ t.src }} to {{ t.dst }}, {{ t.day }} at {{ t.dep }}. ₹{{ t.fare }} per seat.</p>
@@ -138,7 +148,12 @@ SEATMAP = """<div class="card"><h2>{{ t.operator }}</h2>
 <label><input type="checkbox" name="seat" value="{{ s }}" {% if s in booked %}disabled{% endif %}><span>{{ s }}</span></label>
 {% if s % 4 == 2 %}<div></div>{% endif %}{% endfor %}</div>
 <p><b id="sum" aria-live="polite">No seats selected</b></p>
-<label>Passenger name <input name="name" required maxlength="50"></label>
+{% for s in range(1, total_seats + 1) if s not in booked %}
+<fieldset id="p{{ s }}" hidden disabled><legend>Passenger in seat {{ s }}</legend>
+<label>Name <input name="name_{{ s }}" required maxlength="50"></label>
+<label>Age <input type="number" name="age_{{ s }}" min="1" max="120" required></label>
+<label>Gender <select name="gender_{{ s }}" required><option value="">Choose</option><option>Female</option><option>Male</option><option>Other</option></select></label>
+</fieldset>{% endfor %}
 <label>Mobile number <input name="phone" required pattern="[0-9]{10}" inputmode="numeric" title="10 digits"></label>
 <p>Pay at boarding.</p><button>Confirm booking</button></form></div>
 <script>
@@ -146,6 +161,7 @@ const boxes=[...document.querySelectorAll('[name=seat]')];
 boxes.forEach(b=>b.onchange=()=>{
  let n=boxes.filter(x=>x.checked);
  if(n.length>6){b.checked=false;n=n.filter(x=>x!==b)}
+ boxes.forEach(x=>{const p=document.getElementById('p'+x.value);if(p){p.hidden=p.disabled=!x.checked}});
  document.getElementById('sum').textContent=n.length?'Seats '+n.map(x=>x.value).join(', ')+', total ₹'+n.length*{{ t.fare }}:'No seats selected';
 });
 </script>"""
@@ -155,8 +171,10 @@ TICKET = """<div class="card print">
 <h2>{{ "Booking confirmed" if fresh else "Your ticket" }}</h2>
 <p>Ticket number (keep it safe): <b>{{ tk[0] }}</b></p>
 <p><b>{{ t.src }} to {{ t.dst }}</b><br>{{ t.day }}, departs {{ t.dep }}<br>{{ t.operator }}, {{ t.kind }}</p>
-<p>Passenger: {{ tk[5] }}<br>Seats: {{ nums }}<br>Total: ₹{{ tk[7] }}</p>
-<a class="btn" href="{{ url_for('cancel_form', pnr=tk[0]) }}">Cancel ticket</a> <a href="/">Back to home</a></div>"""
+<table><tr><th>Seat</th><th>Name</th><th>Age</th><th>Gender</th></tr>
+{% for p in people %}<tr><td>{{ p[0] }}</td><td>{{ p[1] }}</td><td>{{ p[2] }}</td><td>{{ p[3] }}</td></tr>{% endfor %}</table>
+<p>Seats: {{ nums }}<br>Total: ₹{{ tk[7] }}</p>
+<button type="button" onclick="window.print()">Download / print PDF</button> <a class="btn" href="{{ url_for('cancel_form', pnr=tk[0]) }}">Cancel ticket</a> <a href="/">Back to home</a></div>"""
 
 REASONS = ["Change of plans", "Booked the wrong date or bus", "Found another option",
            "Health or family reason", "Other"]
@@ -177,6 +195,13 @@ MANAGE = """<div class="card"><h2>Find my ticket</h2>
 <button>Show ticket</button></form></div>"""
 
 
+ADMIN = """<div class="card"><h2>Admin</h2>
+<p>Active bookings: <b>{{ tickets|length }}</b><br>Booked value: <b>₹{{ tickets|sum(attribute=5) }}</b><br>Cancellations: <b>{{ reasons|sum(attribute=1) }}</b></p></div>
+<div class="card"><h3>Bookings</h3><table><tr><th>Ticket</th><th>Route</th><th>Date</th><th>Name</th><th>Total</th></tr>
+{% for t in tickets %}<tr><td>{{ t[0] }}</td><td>{{ t[1] }} to {{ t[2] }}</td><td>{{ t[3] }}</td><td>{{ t[4] }}</td><td>₹{{ t[5] }}</td></tr>{% endfor %}</table></div>
+<div class="card"><h3>Cancellation reasons</h3>{% for r in reasons %}<p>{{ r[0] }}: {{ r[1] }}</p>{% else %}<p>No cancellations yet.</p>{% endfor %}</div>"""
+
+
 def page(body, **values):
     return render_template_string(TOP + body + "</main>", **values)
 
@@ -195,7 +220,11 @@ def search():
     trips = [trip_info(src, dst, day, i) for i in BUSES]
     trips = [(t, SEATS - len(taken(conn, t["key"]))) for t in trips if not t["gone"]]
     conn.close()
-    return page(RESULTS, trips=trips, src=src, dst=dst, day=day)
+    kind, sort = a.get("type", ""), a.get("sort", "dep")
+    if kind in ("AC", "Non-AC"):
+        trips = [x for x in trips if x[0]["kind"].split()[0] == kind]
+    trips.sort(key=lambda x: x[0]["fare" if sort == "fare" else "dep"])
+    return page(RESULTS, kind=kind, sort=sort, trips=trips, src=src, dst=dst, day=day)
 
 
 @app.get("/seats")
@@ -215,10 +244,14 @@ def book():
     f = request.form
     t = trip_info(f.get("from"), f.get("to"), f.get("date", ""), f.get("bus", type=int))
     chosen = set(f.getlist("seat", type=int))
-    name, phone = f.get("name", "").strip(), f.get("phone", "")
+    phone = f.get("phone", "")
+    people = [(s, f.get(f"name_{s}", "").strip()[:50], f.get(f"age_{s}", type=int),
+               f.get(f"gender_{s}")) for s in sorted(chosen)]
     if (t["gone"] or not 1 <= len(chosen) <= 6 or not chosen <= set(range(1, SEATS + 1))
-            or not name or not re.fullmatch(r"[0-9]{10}", phone)):
-        abort(400, "Select 1 to 6 seats and enter your name and 10-digit number.")
+            or any(not n or age is None or not 1 <= age <= 120
+                   or g not in ("Female", "Male", "Other") for _, n, age, g in people)
+            or not re.fullmatch(r"[0-9]{10}", phone)):
+        abort(400, "Select 1 to 6 seats and fill in each passenger and a 10-digit number.")
     pnr = secrets.token_hex(5).upper()
     conn = db()
     try:
@@ -226,8 +259,10 @@ def book():
             conn.executemany("INSERT INTO seats VALUES (?, ?, ?)",
                              [(t["key"], s, pnr) for s in chosen])
             conn.execute("INSERT INTO tickets VALUES (?,?,?,?,?,?,?,?)",
-                         (pnr, t["src"], t["dst"], t["day"], t["bus"], name, phone,
+                         (pnr, t["src"], t["dst"], t["day"], t["bus"], people[0][1], phone,
                           t["fare"] * len(chosen)))
+            conn.executemany("INSERT INTO passengers VALUES (?,?,?,?,?)",
+                             [(pnr, *p) for p in people])
     except sqlite3.IntegrityError:
         abort(409, "One of those seats was just booked. Go back and pick another.")
     finally:
@@ -244,11 +279,13 @@ def manage():
     tk = conn.execute("SELECT * FROM tickets WHERE pnr = ?", (pnr,)).fetchone()
     nums = [str(r[0]) for r in conn.execute(
         "SELECT seat FROM seats WHERE pnr = ? ORDER BY seat", (pnr,))]
+    people = conn.execute("SELECT seat, name, age, gender FROM passengers"
+                          " WHERE pnr = ? ORDER BY seat", (pnr,)).fetchall()
     conn.close()
     if not tk:
         return page(MANAGE, msg="No ticket with that number. Check it and try again.")
     t = trip_info(tk[1], tk[2], tk[3], tk[4])
-    return page(TICKET, fresh=request.args.get("new"), tk=tk, t=t, nums=", ".join(nums))
+    return page(TICKET, people=people, fresh=request.args.get("new"), tk=tk, t=t, nums=", ".join(nums))
 
 
 @app.route("/cancel/<pnr>", methods=["GET", "POST"])
@@ -264,11 +301,28 @@ def cancel_form(pnr):
             abort(400, "Choose a reason for cancellation.")
         with conn:
             conn.execute("DELETE FROM seats WHERE pnr = ?", (pnr,))
+            conn.execute("DELETE FROM passengers WHERE pnr = ?", (pnr,))
             conn.execute("DELETE FROM tickets WHERE pnr = ?", (pnr,))
             conn.execute("INSERT INTO cancellations VALUES (?, ?)", (pnr, reason))
         return page(CANCELLED, pnr=pnr)
     finally:
         conn.close()
+
+
+@app.get("/admin")
+def admin():
+    password = os.environ.get("ADMIN_PASSWORD")
+    if not password:
+        abort(503, "Admin page is off. Set ADMIN_PASSWORD to turn it on.")
+    auth = request.authorization
+    if not (auth and auth.username == "admin" and secrets.compare_digest(
+            (auth.password or "").encode(), password.encode())):
+        return "Login required", 401, {"WWW-Authenticate": 'Basic realm="Admin"'}
+    conn = db()
+    tickets = conn.execute("SELECT pnr, src, dst, day, name, total FROM tickets ORDER BY day").fetchall()
+    reasons = conn.execute("SELECT reason, COUNT(*) FROM cancellations GROUP BY reason").fetchall()
+    conn.close()
+    return page(ADMIN, tickets=tickets, reasons=reasons)
 
 
 @app.get("/health")
